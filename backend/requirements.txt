@@ -1,0 +1,8 @@
+scapy
+pandas
+flask
+matplotlib
+pytest
+fastapi
+uvicorn[standard]
+python-multipart
