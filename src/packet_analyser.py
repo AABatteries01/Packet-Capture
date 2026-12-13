@@ -78,18 +78,25 @@ def extract_website(packet):
 
         payload = packet[Raw].load
 
-        for header in [b"Host: ", b"host: "]:
+        # for header in [b"Host: ", b"host: "]:
 
-            if header in payload:
+        #     if header in payload:
 
-                try:
-                    website = (
-                        payload.split(header)[1]
-                        .split(b"\r\n")[0]
-                        .decode(errors="ignore")
-                    )
-                except IndexError:
-                    pass
+        #         try:
+        #             website = (
+        #                 payload.split(header)[1]
+        #                 .split(b"\r\n")[0]
+        #                 .decode(errors="ignore")
+        #             )
+        #         except IndexError:
+        #             pass
+
+        # I forgot http headers are case insensitive so rewrote this 
+        for line in payload.split(b"\r\n"):
+
+            if line.lower().startswith(b"host:"):
+                website = line.split(b":", 1)[1].strip().decode(errors="ignore")
+                break
 
     # Extract TLS SNI
     if packet.haslayer(TLSClientHello):
@@ -191,7 +198,7 @@ def parse_packet(packet):
         dns_query = packet[DNS].qd.name
 
         if isinstance(dns_query, bytes):
-            dns_query = dns_query.decode(errors='ignore')\
+            dns_query = dns_query.decode(errors='ignore')
 
     website = extract_website(packet)
 
@@ -214,6 +221,12 @@ def parse_packet(packet):
 
 def analyse_capture(file_path):
 
+    web_mapping = {}
+
+    protocol_counter = Counter()
+    website_counter = Counter()
+    ip_counter = Counter()
+
     file_path = Path(file_path)
 
     if not file_path.is_file():
@@ -229,8 +242,29 @@ def analyse_capture(file_path):
 
     for packet in packets:
         parsed_packet = parse_packet(packet)
+
         if parsed_packet:
+            website = parsed_packet["website"]
+
+            src_ip = parsed_packet["source_ip"]
+            dst_ip = parsed_packet["destination_ip"]
+
+            # Want to make sure only destination ip is the only mapped web for DNS traffic
+            if website and parsed_packet["application_protocol"] in ["DNS", "HTTP", "TLS/HTTPS"]:
+                web_mapping[dst_ip] = website
+
+            if not website:
+                if src_ip in web_mapping:
+                    parsed_packet["website"] = web_mapping[src_ip]
+                elif dst_ip in web_mapping:
+                    parsed_packet["website"] = web_mapping[dst_ip]
+
             results.append(parsed_packet)
+            protocol_counter[parsed_packet["application_protocol"]] += 1
+            if parsed_packet["website"]:
+                website_counter[parsed_packet["website"]] += 1
+
+            ip_counter[parsed_packet["destination_ip"]] += 1
 
     for item in results:
         print(
@@ -246,6 +280,51 @@ def analyse_capture(file_path):
             f'\nDNS query: {item["dns_query"]}'
             f'\nWebsite: {item["website"]}'
         )
+
+    print("\n" + "=" * 90)
+    print("WEBSITE VISIT SUMMARY")
+    print("=" * 90)
+
+    if website_counter:
+
+        for website, count in website_counter.most_common():
+
+            print(f"{website:<45} {count} packets")
+
+    else:
+
+        print("No websites identified.")
+
+    # APPLICATION PROTOCOL SUMMARY
+
+    print("\n" + "=" * 90)
+    print("APPLICATION PROTOCOL SUMMARY")
+    print("=" * 90)
+
+    for protocol, count in protocol_counter.most_common():
+
+        print(f"{protocol:<30} {count} packets")
+
+    # DESTINATION IP SUMMARY
+
+    print("\n" + "=" * 90)
+    print("DESTINATION IP SUMMARY")
+    print("=" * 90)
+
+    for ip, count in ip_counter.most_common(15):
+
+        print(f"{ip:<30} {count} packets")
+
+    # TOTAL SUMMARY
+
+    print("\n" + "=" * 90)
+    print("CAPTURE SUMMARY")
+    print("=" * 90)
+
+    print(f"Total packets analysed: {len(results)}")
+    print(f"Unique websites identified: {len(website_counter)}")
+    print(f"Unique destination IPs: {len(ip_counter)}")
+
 
 
 if __name__ == "__main__":
